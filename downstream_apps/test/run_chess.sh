@@ -14,6 +14,7 @@ CHESS=${CHESS:-$HOME/dev/CHeSS}
 PRECISION=${PRECISION:-16-mixed}   # bf16-mixed, as in the notebook, is emulated and slower on GPUs older than Ampere
 EPOCHS=${EPOCHS:-20}
 BATCH=${BATCH:-2}
+SCORE_OPTIONS=${SCORE_OPTIONS:-}   # options of UNet.score, such as --samples 60 for a reduced test set
 set_name=$(basename $targets)
 run=runs_chess/${set_name}_${target}_s$seed
 case $set_name in
@@ -35,7 +36,7 @@ for criterion in val_iou val_loss; do
     fi
     if [ ! -f $out/scored/scores.json ]; then
         (cd $CHESS && CUDA_VISIBLE_DEVICES= .venv/bin/python -m UNet.score $OLDPWD/$out/predictions.npz $chess_target \
-            --split test --cache-dir runs/cache --output-dir $OLDPWD/$out/scored) >> $out.log 2>&1
+            --split test --cache-dir runs/cache $SCORE_OPTIONS --output-dir $OLDPWD/$out/scored) >> $out.log 2>&1
     fi
     tail -n 3 $out.log
 done
