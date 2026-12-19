@@ -33,6 +33,9 @@ def add_data_arguments(parser) -> None:
                         help="Kind of target: the masks listed in labels_<target>.csv of --targets-dir.")
     parser.add_argument("--batch-size", type=int, default=None, help="Override training.batch_size.")
     parser.add_argument("--num-workers", type=int, default=4, help="DataLoader workers of each loader.")
+    parser.add_argument("--lora-rank", type=int, default=None,
+                        help="Override model.lora_config.r. Give the same value to predict_ch as to train_ch.")
+    parser.add_argument("--lora-alpha", type=int, default=None, help="Override model.lora_config.lora_alpha.")
 
 
 def load_chess_config(args, train_split: str = "train", valid_split: str = "validation"):
@@ -45,6 +48,10 @@ def load_chess_config(args, train_split: str = "train", valid_split: str = "vali
     cfg.data.ch_mask_base_path = str(targets_dir)
     if args.batch_size is not None:
         cfg.batch_size = args.batch_size
+    if args.lora_rank is not None:
+        cfg.model.lora_config.r = args.lora_rank
+    if args.lora_alpha is not None:
+        cfg.model.lora_config.lora_alpha = args.lora_alpha
     return cfg
 
 
@@ -90,8 +97,24 @@ def build_metrics(bce_weight: float = 1.0, dice_weight: float = 1.0) -> dict:
     }
 
 
-def build_lightning_module(cfg, model, **metric_arguments) -> CHLightningModule:
-    return CHLightningModule(model, build_metrics(**metric_arguments), lr=cfg.learning_rate, batch_size=cfg.batch_size)
+class OneCycleCHLightningModule(CHLightningModule):
+    """The same module, with the learning rate on one cycle instead of constant.
+
+    The rate rises from lr / 10 to lr over the first tenth of the training, then
+    falls to nearly zero along a cosine.
+    """
+
+    def configure_optimizers(self):
+        optimizer = super().configure_optimizers()
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer, max_lr=self.lr, total_steps=self.trainer.estimated_stepping_batches,
+            pct_start=0.1, div_factor=10)
+        return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "interval": "step"}}
+
+
+def build_lightning_module(cfg, model, schedule: str = "constant", **metric_arguments) -> CHLightningModule:
+    module = OneCycleCHLightningModule if schedule == "onecycle" else CHLightningModule
+    return module(model, build_metrics(**metric_arguments), lr=cfg.learning_rate, batch_size=cfg.batch_size)
 
 
 def save_peak_memory(path: Path) -> dict:

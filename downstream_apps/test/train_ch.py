@@ -50,6 +50,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=None, help="Override training.seed.")
     parser.add_argument("--max-samples", type=int, default=None,
                         help="Cap the number of training and of validation samples (quick tests).")
+    parser.add_argument("--learning-rate", type=float, default=None,
+                        help="Override training.learning_rate. With --schedule onecycle, the highest rate.")
+    parser.add_argument("--schedule", choices=("constant", "onecycle"), default="constant",
+                        help="constant, as in the notebook, or onecycle: a short warm-up to the "
+                             "learning rate, then a cosine decay to nearly zero at the last epoch.")
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--dice-weight", type=float, default=1.0)
     parser.add_argument("--accumulate-grad-batches", type=int, default=1,
@@ -78,6 +83,8 @@ def main() -> None:
     cfg = common.load_chess_config(args)
     if args.seed is not None:
         cfg.seed = args.seed
+    if args.learning_rate is not None:
+        cfg.learning_rate = args.learning_rate
     max_epochs = args.max_epochs if args.max_epochs is not None else cfg.max_epochs
     run_dir = args.run_dir or Path("runs_chess") / f"{args.targets_dir.name}_{args.target}_s{cfg.seed}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -104,10 +111,12 @@ def main() -> None:
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
     print(f"[MODEL] Trainable parameters: {trainable:,} / {total:,} ({100 * trainable / total:.2f}%)")
-    lit_model = common.build_lightning_module(cfg, model, bce_weight=args.bce_weight, dice_weight=args.dice_weight)
+    lit_model = common.build_lightning_module(cfg, model, schedule=args.schedule,
+                                              bce_weight=args.bce_weight, dice_weight=args.dice_weight)
 
     options = {key: (str(value) if isinstance(value, Path) else value) for key, value in vars(args).items()}
     options.update(max_epochs=max_epochs, seed=cfg.seed, batch_size=cfg.batch_size, learning_rate=cfg.learning_rate,
+                   lora_rank=cfg.model.lora_config.r, lora_alpha=cfg.model.lora_config.lora_alpha,
                    train_samples=n_train, validation_samples=n_val,
                    trainable_parameters=trainable, parameters=total)
     (run_dir / "config.json").write_text(json.dumps(options, indent=2))
