@@ -16,6 +16,9 @@ It writes to ``--run-dir`` (default ``runs_chess/<set of targets>_<target>_s<see
   U-Net runs of CHeSS that this one is compared with;
 - ``last.ckpt``: the last epoch. A run started again in the same directory resumes from it;
 - ``metrics.csv``: the losses and metrics of every step and epoch;
+- ``wandb/``: the same, with the use of the GPU and of the memory over time, for Weights and
+  Biases, as in the notebook. A machine that is logged in (``wandb login``) uploads it during
+  the run; another one records it offline, to upload later with ``wandb sync <run>/wandb/offline-run-*``;
 - ``config.json`` (options and number of images), ``memory.json`` (peak memory),
   ``time.json`` (duration of the training).
 """
@@ -25,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import time
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")  # before torch is imported
@@ -61,7 +65,31 @@ def parse_args() -> argparse.Namespace:
                         help="Batches whose gradients are summed before each optimizer step.")
     parser.add_argument("--precision", default="bf16-mixed", help="Lightning precision (the notebook: bf16-mixed).")
     parser.add_argument("--run-dir", type=Path, default=None)
+    parser.add_argument("--no-wandb", action="store_true", help="Do not log to Weights and Biases.")
     return parser.parse_args()
+
+
+def build_wandb_logger(cfg, run_dir: Path, options: dict):
+    """The Weights and Biases logger of the notebook, or None when it cannot be made.
+
+    Offline when this machine is not logged in: nothing is asked and the run is kept on disk.
+    """
+    try:
+        import wandb
+        from lightning.pytorch.loggers import WandbLogger
+
+        offline = os.environ.get("WANDB_MODE") == "offline" or not wandb.api.api_key
+        logger = WandbLogger(entity=cfg.wandb_entity, project=cfg.wandb_project, name=run_dir.name,
+                             log_model=False, save_dir=str(run_dir),
+                             # not offline=True, which sets a mode that this wandb takes for online
+                             mode="offline" if offline else "online",
+                             config={**options, "host": platform.node()})
+        logger.experiment  # starts the run now: a failure is caught here, not during the training
+        print(f"[WANDB] project {cfg.wandb_project}, run {run_dir.name}, {'offline' if offline else 'online'}")
+        return logger
+    except Exception as error:  # the training must not depend on it
+        print(f"[WANDB] not used: {error!r}")
+        return None
 
 
 class EpochReport(L.Callback):
@@ -130,6 +158,9 @@ def main() -> None:
         ModelCheckpoint(dirpath=run_dir, filename="last", save_top_k=1, enable_version_counter=False),
     ]
     last = run_dir / "last.ckpt"
+    loggers = [CSVLogger(str(run_dir), name=None, version="")]
+    if not args.no_wandb and (wandb_logger := build_wandb_logger(cfg, run_dir, options)) is not None:
+        loggers.append(wandb_logger)
     trainer = L.Trainer(
         max_epochs=max_epochs,
         accelerator="gpu" if torch.cuda.is_available() else "cpu",
@@ -137,7 +168,7 @@ def main() -> None:
         precision=args.precision if torch.cuda.is_available() else "32-true",
         deterministic=cfg.deterministic,
         benchmark=False,
-        logger=CSVLogger(str(run_dir), name=None, version=""),
+        logger=loggers,
         callbacks=[*checkpoints, EpochReport()],
         accumulate_grad_batches=args.accumulate_grad_batches,
         log_every_n_steps=1,
